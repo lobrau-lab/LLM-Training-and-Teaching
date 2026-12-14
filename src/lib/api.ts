@@ -10,6 +10,12 @@ import {
   TrainingJobConfig,
   TrainingScriptTemplate,
 } from './trainingTypes';
+import type {
+  DetectedLocalModel,
+  DeviceHardwareProfile,
+  LocalFinetuneConfig,
+  LocalFinetuneJob,
+} from './localFinetune';
 
 async function parseJsonResponse<T>(response: Response): Promise<T> {
   const data = await response.json().catch(() => ({}));
@@ -170,4 +176,70 @@ export async function stageTeachingSessionDataset(
     },
   );
   return parseJsonResponse<{ dataset: StagedDatasetResult; session: TeachingSession }>(res);
+}
+
+// On-Device Local Model Auto-Detection & Fine-Tuning API
+export async function discoverLocalDevice(customScanDir?: string): Promise<{
+  hardware: DeviceHardwareProfile;
+  models: DetectedLocalModel[];
+  liveDiscoveredCount: number;
+}> {
+  const res = customScanDir
+    ? await fetch('/api/local/discover', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ customScanDir }),
+      })
+    : await fetch('/api/local/discover');
+  return parseJsonResponse<{
+    hardware: DeviceHardwareProfile;
+    models: DetectedLocalModel[];
+    liveDiscoveredCount: number;
+  }>(res);
+}
+
+export async function fetchLocalFinetuneJobs(): Promise<LocalFinetuneJob[]> {
+  const res = await fetch('/api/local/jobs');
+  const data = await parseJsonResponse<{ jobs: LocalFinetuneJob[] }>(res);
+  return data.jobs;
+}
+
+export async function startLocalFinetuneJob(payload: {
+  config: LocalFinetuneConfig;
+  selectedDocCount: number;
+  compiledExamples: number;
+  validExamples: number;
+  totalTokens: number;
+  estimatedMemoryGb: number;
+  availableMemoryGb: number;
+}): Promise<LocalFinetuneJob> {
+  const res = await fetch('/api/local/jobs', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await parseJsonResponse<{ job: LocalFinetuneJob }>(res);
+  return data.job;
+}
+
+export async function cancelLocalFinetuneJob(id: string): Promise<LocalFinetuneJob> {
+  const res = await fetch(`/api/local/jobs/${encodeURIComponent(id)}/cancel`, {
+    method: 'POST',
+  });
+  const data = await parseJsonResponse<{ job: LocalFinetuneJob }>(res);
+  return data.job;
+}
+
+export async function stageLocalCorpusToCloud(payload: {
+  runName: string;
+  targetBucketUri: string;
+  jsonlContent: string;
+}): Promise<StagedDatasetResult> {
+  const res = await fetch('/api/local/stage-cloud', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await parseJsonResponse<{ dataset: StagedDatasetResult }>(res);
+  return data.dataset;
 }

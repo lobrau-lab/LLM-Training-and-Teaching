@@ -3,6 +3,7 @@ import {
   Code2,
   Cpu,
   GraduationCap,
+  HardDrive,
   Layers,
   Menu,
   Plus,
@@ -43,8 +44,9 @@ import { LaunchJobView } from './components/LaunchJobView';
 import { JobDetailView } from './components/JobDetailView';
 import { ScriptsLibraryView } from './components/ScriptsLibraryView';
 import { TeachingStudioView } from './components/TeachingStudioView';
+import { LocalFineTuningView } from './components/LocalFineTuningView';
 
-type ConsoleView = 'jobs' | 'launch' | 'teaching' | 'detail' | 'scripts';
+type ConsoleView = 'jobs' | 'launch' | 'local-finetune' | 'teaching' | 'detail' | 'scripts';
 
 export default function App() {
   const [activeView, setActiveView] = useState<ConsoleView>('jobs');
@@ -313,15 +315,18 @@ export default function App() {
       ? 'Fine-Tuning Jobs'
       : activeView === 'launch'
         ? 'New Training Job'
-        : activeView === 'teaching'
-          ? 'LLM Teaching Studio'
-          : activeView === 'scripts'
-            ? 'Training Scripts'
-            : selectedJob?.displayName || 'Job Details';
+        : activeView === 'local-finetune'
+          ? 'On-Device Fine-Tuning'
+          : activeView === 'teaching'
+            ? 'LLM Teaching Studio'
+            : activeView === 'scripts'
+              ? 'Training Scripts'
+              : selectedJob?.displayName || 'Job Details';
 
   const navItems: { id: ConsoleView; label: string; Icon: typeof Layers }[] = [
     { id: 'jobs', label: 'Training Jobs', Icon: Layers },
     { id: 'launch', label: 'Launch Job', Icon: Cpu },
+    { id: 'local-finetune', label: 'Fine-Tuning', Icon: HardDrive },
     { id: 'teaching', label: 'Teaching Studio', Icon: GraduationCap },
     { id: 'scripts', label: 'Training Scripts', Icon: Code2 },
   ];
@@ -497,6 +502,24 @@ export default function App() {
               onSubmitJob={handleSubmitJob}
               onSaveCustomScript={handleSaveCustomScript}
               onCancel={() => navigateTo('jobs')}
+            />
+          )}
+
+          {activeView === 'local-finetune' && (
+            <LocalFineTuningView
+              defaultBucketPrefix="gs://vertex-ml-datasets-4029/personal-corpus"
+              onStageCorpusToVertex={({ gcsUri, runName }) => {
+                setLaunchDraft({
+                  displayName: `${runName.slice(0, 48)}-cloud`,
+                  projectId: cloudStatus.defaultProjectId,
+                  region: cloudStatus.defaultRegion,
+                  baseModel: 'gemma-2-9b-it',
+                  trainingObjective: 'SFT',
+                  datasetUri: gcsUri,
+                  outputModelUri: `gs://vertex-ml-models-4029/${runName.slice(0, 40)}`,
+                });
+                setActiveView('launch');
+              }}
             />
           )}
 

@@ -5,6 +5,7 @@ import {
   TrainingJob,
   TrainingScriptTemplate,
 } from '../src/lib/trainingTypes';
+import { LocalFinetuneJob } from '../src/lib/localFinetune';
 import { BUILT_IN_SCRIPT_TEMPLATES } from '../src/lib/scriptTemplates';
 import { buildVertexJobConsoleUrl, buildVertexModelRegistryUrl } from '../src/lib/validation';
 
@@ -12,6 +13,7 @@ interface PersistedData {
   jobs: TrainingJob[];
   customScripts: TrainingScriptTemplate[];
   teachingSessions: TeachingSession[];
+  localJobs: LocalFinetuneJob[];
 }
 
 const DATA_DIR = path.resolve(process.cwd(), '.data');
@@ -361,6 +363,7 @@ class JobStore {
             Array.isArray(parsed.teachingSessions) && parsed.teachingSessions.length > 0
               ? parsed.teachingSessions
               : createSeedTeachingSessions(),
+          localJobs: Array.isArray(parsed.localJobs) ? parsed.localJobs : [],
         };
       }
     } catch {
@@ -370,6 +373,7 @@ class JobStore {
       jobs: createSeedJobs(),
       customScripts: [],
       teachingSessions: createSeedTeachingSessions(),
+      localJobs: [],
     };
     this.saveToDisk(seeded);
     return seeded;
@@ -454,6 +458,34 @@ class JobStore {
     if (idx === -1) return undefined;
     const updated = updater(this.state.teachingSessions[idx]);
     this.state.teachingSessions[idx] = updated;
+    this.saveToDisk();
+    return updated;
+  }
+
+  listLocalJobs(): LocalFinetuneJob[] {
+    return [...this.state.localJobs].sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+    );
+  }
+
+  getLocalJob(id: string): LocalFinetuneJob | undefined {
+    return this.state.localJobs.find((j) => j.id === id);
+  }
+
+  addLocalJob(job: LocalFinetuneJob): LocalFinetuneJob {
+    this.state.localJobs = [job, ...this.state.localJobs];
+    this.saveToDisk();
+    return job;
+  }
+
+  updateLocalJob(
+    id: string,
+    updater: (job: LocalFinetuneJob) => LocalFinetuneJob,
+  ): LocalFinetuneJob | undefined {
+    const idx = this.state.localJobs.findIndex((j) => j.id === id);
+    if (idx === -1) return undefined;
+    const updated = updater(this.state.localJobs[idx]);
+    this.state.localJobs[idx] = updated;
     this.saveToDisk();
     return updated;
   }
