@@ -1,0 +1,6 @@
+{
+  "name": "Google Cloud LLM Training Console",
+  "description": "Configure, launch, and monitor large language model fine-tuning jobs on Google Cloud Vertex AI.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

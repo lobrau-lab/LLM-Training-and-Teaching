@@ -1,0 +1,413 @@
+{
+  "jobs": [
+    {
+      "id": "vj-894120541",
+      "vertexResourceName": "projects/vertex-ml-prod-4029/locations/us-central1/customJobs/894120541",
+      "displayName": "gemma2-9b-customer-support-lora",
+      "projectId": "vertex-ml-prod-4029",
+      "region": "us-central1",
+      "baseModel": "gemma-2-9b-it",
+      "trainingObjective": "DISTILLATION",
+      "sourceSessionId": "ts-gcp-arch-distill",
+      "sourceSessionTitle": "Cloud Architecture & BigQuery SQL Distillation",
+      "jobType": "CustomContainerTrainingJob",
+      "containerImageUri": "us-docker.pkg.dev/vertex-ai/training/pytorch-gpu.2-4.py310:latest",
+      "datasetUri": "gs://vertex-ml-datasets-4029/support-qa/train_v4.jsonl",
+      "outputModelUri": "gs://vertex-ml-models-4029/gemma2-9b-support-v4",
+      "machineType": "g2-standard-12",
+      "acceleratorType": "NVIDIA_L4",
+      "acceleratorCount": 1,
+      "hyperparameters": {
+        "epochs": 3,
+        "learningRate": 0.0002,
+        "batchSize": 16,
+        "loraRank": 16,
+        "lrScheduler": "cosine",
+        "warmupRatio": 0.06,
+        "gradientAccumulationSteps": 2,
+        "maxSeqLength": 2048
+      },
+      "scriptMode": "template",
+      "scriptTemplateId": "gemma2-lora-sft",
+      "scriptName": "Gemma 2 LoRA SFT (TRL + PEFT)",
+      "trainingScript": "\"\"\"Vertex AI Custom Training Script: Gemma 2 LoRA Supervised Fine-Tuning.\"\"\"\nimport argparse\nimport json\nimport os\nfrom datasets import Dataset\nfrom google.cloud import storage\nfrom peft import LoraConfig, get_peft_model\nimport torch\nfrom transformers import AutoModelForCausalLM, AutoTokenizer, TrainingArguments\nfrom trl import SFTTrainer\n\n\ndef download_jsonl_from_gcs(gcs_uri: str, local_path: str) -> list[dict]:\n    bucket_name, blob_path = gcs_uri.replace(\"gs://\", \"\", 1).split(\"/\", 1)\n    client = storage.Client()\n    client.bucket(bucket_name).blob(blob_path).download_to_filename(local_path)\n    records = []\n    with open(local_path, \"r\", encoding=\"utf-8\") as handle:\n        for line in handle:\n            if line.strip():\n                records.append(json.loads(line))\n    return records\n\n\ndef format_example(row: dict) -> dict:\n    prompt = row.get(\"input_text\") or row.get(\"prompt\") or row.get(\"instruction\", \"\")\n    completion = row.get(\"output_text\") or row.get(\"completion\") or row.get(\"response\", \"\")\n    return {\"text\": f\"<start_of_turn>user\\n{prompt}<end_of_turn>\\n<start_of_turn>model\\n{completion}<end_of_turn>\"}\n\n\ndef main():\n    parser = argparse.ArgumentParser()\n    parser.add_argument(\"--base_model\", type=str, required=True)\n    parser.add_argument(\"--dataset_uri\", type=str, required=True)\n    parser.add_argument(\"--output_dir\", type=str, default=os.environ.get(\"AIP_MODEL_DIR\", \"./outputs\"))\n    parser.add_argument(\"--epochs\", type=int, default=3)\n    parser.add_argument(\"--learning_rate\", type=float, default=2e-4)\n    parser.add_argument(\"--batch_size\", type=int, default=8)\n    parser.add_argument(\"--lora_rank\", type=int, default=16)\n    args = parser.parse_args()\n\n    rows = download_jsonl_from_gcs(args.dataset_uri, \"/tmp/train.jsonl\")\n    dataset = Dataset.from_list([format_example(r) for r in rows])\n\n    tokenizer = AutoTokenizer.from_pretrained(args.base_model)\n    tokenizer.pad_token = tokenizer.eos_token\n\n    model = AutoModelForCausalLM.from_pretrained(\n        args.base_model,\n        torch_dtype=torch.bfloat16,\n        device_map=\"auto\",\n    )\n\n    lora_config = LoraConfig(\n        r=args.lora_rank,\n        lora_alpha=args.lora_rank * 2,\n        target_modules=[\"q_proj\", \"k_proj\", \"v_proj\", \"o_proj\"],\n        lora_dropout=0.05,\n        bias=\"none\",\n        task_type=\"CAUSAL_LM\",\n    )\n    model = get_peft_model(model, lora_config)\n\n    training_args = TrainingArguments(\n        output_dir=\"/tmp/checkpoints\",\n        num_train_epochs=args.epochs,\n        per_device_train_batch_size=args.batch_size,\n        learning_rate=args.learning_rate,\n        bf16=True,\n        logging_steps=10,\n        save_strategy=\"epoch\",\n        optim=\"paged_adamw_8bit\",\n    )\n\n    trainer = SFTTrainer(\n        model=model,\n        tokenizer=tokenizer,\n        train_dataset=dataset,\n        dataset_text_field=\"text\",\n        max_seq_length=2048,\n        args=training_args,\n    )\n    trainer.train()\n    trainer.model.save_pretrained(args.output_dir)\n    tokenizer.save_pretrained(args.output_dir)\n    print(f\"Saved fine-tuned LoRA artifacts to {args.output_dir}\")\n\n\nif __name__ == \"__main__\":\n    main()\n",
+      "status": "SUCCEEDED",
+      "executionMode": "staging-preview",
+      "createdAt": "2026-12-13T14:44:41.630Z",
+      "updatedAt": "2026-12-13T15:36:41.630Z",
+      "completedAt": "2026-12-13T15:36:41.630Z",
+      "progress": 100,
+      "currentEpoch": 3,
+      "trainingLoss": 0.412,
+      "evalLoss": 0.468,
+      "lossHistory": [
+        {
+          "step": 100,
+          "epoch": 0.3,
+          "trainLoss": 1.482,
+          "evalLoss": 1.524
+        },
+        {
+          "step": 301,
+          "epoch": 1,
+          "trainLoss": 0.984,
+          "evalLoss": 1.021
+        },
+        {
+          "step": 500,
+          "epoch": 1.6,
+          "trainLoss": 0.742,
+          "evalLoss": 0.785
+        },
+        {
+          "step": 602,
+          "epoch": 2,
+          "trainLoss": 0.618,
+          "evalLoss": 0.654
+        },
+        {
+          "step": 780,
+          "epoch": 2.6,
+          "trainLoss": 0.491,
+          "evalLoss": 0.532
+        },
+        {
+          "step": 903,
+          "epoch": 3,
+          "trainLoss": 0.412,
+          "evalLoss": 0.468
+        }
+      ],
+      "estimatedHourlyUsd": 1.37,
+      "modelRegistryUrl": "https://console.cloud.google.com/vertex-ai/models?project=vertex-ml-prod-4029&region=us-central1",
+      "vertexJobUrl": "https://console.cloud.google.com/vertex-ai/locations/us-central1/training/894120541?project=vertex-ml-prod-4029",
+      "logs": [
+        {
+          "timestamp": "2026-12-13T14:44:41.630Z",
+          "severity": "INFO",
+          "step": "INIT",
+          "message": "Submitted CustomContainerTrainingJob to Vertex AI (us-central1)."
+        },
+        {
+          "timestamp": "2026-12-13T14:44:41.630Z",
+          "severity": "INFO",
+          "step": "PROVISION",
+          "message": "Allocated 1x g2-standard-12 with 1x NVIDIA_L4 (24 GB VRAM)."
+        },
+        {
+          "timestamp": "2026-12-13T14:44:41.630Z",
+          "severity": "INFO",
+          "step": "DATASET",
+          "message": "Loaded 4,820 JSONL instruction pairs from gs://vertex-ml-datasets-4029/support-qa/train_v4.jsonl."
+        },
+        {
+          "timestamp": "2026-12-13T15:36:41.630Z",
+          "severity": "INFO",
+          "step": "EPOCH 1/3",
+          "message": "step=301 train_loss=0.984 eval_loss=1.021 lr=1.92e-04"
+        },
+        {
+          "timestamp": "2026-12-13T15:36:41.630Z",
+          "severity": "INFO",
+          "step": "EPOCH 2/3",
+          "message": "step=602 train_loss=0.618 eval_loss=0.654 lr=1.04e-04"
+        },
+        {
+          "timestamp": "2026-12-13T15:36:41.630Z",
+          "severity": "INFO",
+          "step": "EPOCH 3/3",
+          "message": "step=903 train_loss=0.412 eval_loss=0.468 lr=1.10e-05"
+        },
+        {
+          "timestamp": "2026-12-13T15:36:41.630Z",
+          "severity": "INFO",
+          "step": "EXPORT",
+          "message": "Exported LoRA adapter & tokenizer to gs://vertex-ml-models-4029/gemma2-9b-support-v4 and registered in Vertex AI Model Registry."
+        }
+      ]
+    },
+    {
+      "id": "vj-894120788",
+      "vertexResourceName": "projects/vertex-ml-prod-4029/locations/us-central1/customJobs/894120788",
+      "displayName": "text-bison-002-sql-copilot-sft",
+      "projectId": "vertex-ml-prod-4029",
+      "region": "us-central1",
+      "baseModel": "text-bison@002",
+      "trainingObjective": "SFT",
+      "jobType": "CustomPythonPackageTrainingJob",
+      "containerImageUri": "us-docker.pkg.dev/vertex-ai/training/tf-gpu.2-15.py310:latest",
+      "pythonPackageUri": "gs://vertex-ml-code-4029/packages/sql_trainer-0.3.tar.gz",
+      "pythonModuleName": "trainer.task",
+      "datasetUri": "gs://vertex-ml-datasets-4029/sql-pairs/bigquery_train.jsonl",
+      "outputModelUri": "gs://vertex-ml-models-4029/text-bison-sql-v2",
+      "machineType": "n1-standard-8",
+      "acceleratorType": "NVIDIA_TESLA_T4",
+      "acceleratorCount": 2,
+      "hyperparameters": {
+        "epochs": 4,
+        "learningRate": 0.001,
+        "batchSize": 32,
+        "lrScheduler": "cosine"
+      },
+      "scriptMode": "template",
+      "scriptTemplateId": "vertex-supervised-adapter",
+      "scriptName": "Vertex AI Supervised Tuning Orchestrator",
+      "trainingScript": "\"\"\"Vertex AI CustomPythonPackageTrainingJob: Managed Supervised Tuning Orchestrator.\"\"\"\nimport argparse\nimport time\nimport vertexai\nfrom vertexai.tuning import sft\n\n\ndef main():\n    parser = argparse.ArgumentParser()\n    parser.add_argument(\"--project_id\", type=str, required=True)\n    parser.add_argument(\"--region\", type=str, default=\"us-central1\")\n    parser.add_argument(\"--base_model\", type=str, default=\"text-bison@002\")\n    parser.add_argument(\"--dataset_uri\", type=str, required=True)\n    parser.add_argument(\"--output_dir\", type=str, required=True)\n    parser.add_argument(\"--epochs\", type=int, default=4)\n    parser.add_argument(\"--learning_rate\", type=float, default=0.001)\n    parser.add_argument(\"--batch_size\", type=int, default=16)\n    args = parser.parse_args()\n\n    vertexai.init(project=args.project_id, location=args.region, staging_bucket=args.output_dir)\n\n    tuning_job = sft.train(\n        source_model=args.base_model,\n        train_dataset=args.dataset_uri,\n        epochs=args.epochs,\n        learning_rate_multiplier=max(0.1, min(10.0, args.learning_rate * 1000)),\n        tuned_model_display_name=f\"{args.base_model}-sft-{int(time.time())}\",\n    )\n\n    while not tuning_job.has_ended:\n        print(f\"[Vertex SFT] Job state: {tuning_job.state.name}\")\n        time.sleep(30)\n        tuning_job.refresh()\n\n    print(\"Tuned Model Name:\", tuning_job.tuned_model_name)\n    print(\"Tuned Model Endpoint:\", tuning_job.tuned_model_endpoint_name)\n\n\nif __name__ == \"__main__\":\n    main()\n",
+      "status": "RUNNING",
+      "executionMode": "staging-preview",
+      "createdAt": "2026-12-13T16:24:41.630Z",
+      "updatedAt": "2026-12-13T16:44:11.630Z",
+      "progress": 64,
+      "currentEpoch": 3,
+      "trainingLoss": 0.591,
+      "evalLoss": 0.635,
+      "lossHistory": [
+        {
+          "step": 180,
+          "epoch": 1,
+          "trainLoss": 1.204,
+          "evalLoss": 1.261
+        },
+        {
+          "step": 360,
+          "epoch": 2,
+          "trainLoss": 0.812,
+          "evalLoss": 0.849
+        },
+        {
+          "step": 492,
+          "epoch": 2.8,
+          "trainLoss": 0.591,
+          "evalLoss": 0.635
+        }
+      ],
+      "estimatedHourlyUsd": 1.08,
+      "modelRegistryUrl": "https://console.cloud.google.com/vertex-ai/models?project=vertex-ml-prod-4029&region=us-central1",
+      "vertexJobUrl": "https://console.cloud.google.com/vertex-ai/locations/us-central1/training/894120788?project=vertex-ml-prod-4029",
+      "logs": [
+        {
+          "timestamp": "2026-12-13T16:24:41.630Z",
+          "severity": "INFO",
+          "step": "INIT",
+          "message": "Submitted CustomPythonPackageTrainingJob (trainer.task) to Vertex AI."
+        },
+        {
+          "timestamp": "2026-12-13T16:24:41.630Z",
+          "severity": "INFO",
+          "step": "PROVISION",
+          "message": "Allocated 1x n1-standard-8 with 2x NVIDIA_TESLA_T4."
+        },
+        {
+          "timestamp": "2026-12-13T16:24:41.630Z",
+          "severity": "INFO",
+          "step": "EPOCH 1/4",
+          "message": "step=180 train_loss=1.204 eval_loss=1.261"
+        },
+        {
+          "timestamp": "2026-12-13T16:24:41.630Z",
+          "severity": "INFO",
+          "step": "EPOCH 2/4",
+          "message": "step=360 train_loss=0.812 eval_loss=0.849"
+        },
+        {
+          "timestamp": "2026-12-13T16:44:11.630Z",
+          "severity": "INFO",
+          "step": "EPOCH 3/4",
+          "message": "step=492 train_loss=0.591 eval_loss=0.635 — checkpoint written to GCS."
+        }
+      ]
+    },
+    {
+      "id": "vj-894118204",
+      "vertexResourceName": "projects/vertex-ml-prod-4029/locations/europe-west4/customJobs/894118204",
+      "displayName": "gemma2-27b-legal-clauses-full-sft",
+      "projectId": "vertex-ml-prod-4029",
+      "region": "europe-west4",
+      "baseModel": "gemma-2-27b-it",
+      "trainingObjective": "SFT",
+      "jobType": "CustomContainerTrainingJob",
+      "containerImageUri": "us-docker.pkg.dev/vertex-ai/training/pytorch-gpu.2-4.py310:latest",
+      "datasetUri": "gs://vertex-ml-datasets-eu/legal/contracts_2026.jsonl",
+      "outputModelUri": "gs://vertex-ml-models-eu/gemma2-27b-legal",
+      "machineType": "n1-standard-4",
+      "acceleratorType": "NVIDIA_TESLA_T4",
+      "acceleratorCount": 1,
+      "hyperparameters": {
+        "epochs": 2,
+        "learningRate": 0.00002,
+        "batchSize": 8
+      },
+      "scriptMode": "template",
+      "scriptTemplateId": "distributed-fsdp-full-sft",
+      "scriptName": "Full-Parameter Distributed SFT (FSDP)",
+      "trainingScript": "\"\"\"Vertex AI Multi-GPU FSDP Full-Weight Fine-Tuning Script.\"\"\"\nimport argparse\nimport os\nimport torch\nfrom accelerate import Accelerator\nfrom datasets import load_dataset\nfrom transformers import AutoModelForCausalLM, AutoTokenizer, Trainer, TrainingArguments\n\n\ndef main():\n    parser = argparse.ArgumentParser()\n    parser.add_argument(\"--base_model\", type=str, required=True)\n    parser.add_argument(\"--dataset_uri\", type=str, required=True)\n    parser.add_argument(\"--output_dir\", type=str, default=os.environ.get(\"AIP_MODEL_DIR\", \"./outputs\"))\n    parser.add_argument(\"--epochs\", type=int, default=2)\n    parser.add_argument(\"--learning_rate\", type=float, default=2e-5)\n    parser.add_argument(\"--batch_size\", type=int, default=4)\n    args = parser.parse_args()\n\n    accelerator = Accelerator()\n    tokenizer = AutoTokenizer.from_pretrained(args.base_model)\n    tokenizer.pad_token = tokenizer.eos_token\n\n    model = AutoModelForCausalLM.from_pretrained(\n        args.base_model,\n        torch_dtype=torch.bfloat16,\n        attn_implementation=\"flash_attention_2\",\n    )\n\n    dataset = load_dataset(\"json\", data_files=args.dataset_uri, split=\"train\")\n\n    def tokenize(batch):\n        texts = [f\"{i}\\n{o}\" for i, o in zip(batch[\"input_text\"], batch[\"output_text\"])]\n        encoded = tokenizer(texts, truncation=True, max_length=2048, padding=\"max_length\")\n        encoded[\"labels\"] = encoded[\"input_ids\"].copy()\n        return encoded\n\n    tokenized = dataset.map(tokenize, batched=True, remove_columns=dataset.column_names)\n\n    training_args = TrainingArguments(\n        output_dir=\"/tmp/fsdp_out\",\n        num_train_epochs=args.epochs,\n        per_device_train_batch_size=args.batch_size,\n        learning_rate=args.learning_rate,\n        bf16=True,\n        fsdp=\"full_shard auto_wrap\",\n        save_strategy=\"epoch\",\n        logging_steps=10,\n        report_to=\"tensorboard\",\n    )\n\n    trainer = Trainer(model=model, args=training_args, train_dataset=tokenized)\n    trainer.train()\n\n    if accelerator.is_main_process:\n        trainer.save_model(args.output_dir)\n        tokenizer.save_pretrained(args.output_dir)\n\n\nif __name__ == \"__main__\":\n    main()\n",
+      "status": "FAILED",
+      "executionMode": "staging-preview",
+      "createdAt": "2026-12-12T14:44:41.630Z",
+      "updatedAt": "2026-12-12T15:44:41.630Z",
+      "completedAt": "2026-12-12T15:44:41.630Z",
+      "progress": 14,
+      "currentEpoch": 1,
+      "trainingLoss": 1.842,
+      "lossHistory": [
+        {
+          "step": 25,
+          "epoch": 0.14,
+          "trainLoss": 1.842,
+          "evalLoss": 1.91
+        }
+      ],
+      "estimatedHourlyUsd": 0.54,
+      "modelRegistryUrl": "https://console.cloud.google.com/vertex-ai/models?project=vertex-ml-prod-4029&region=europe-west4",
+      "vertexJobUrl": "https://console.cloud.google.com/vertex-ai/locations/europe-west4/training/894118204?project=vertex-ml-prod-4029",
+      "errorMessage": "CUDA out of memory during backward pass on NVIDIA_TESLA_T4 (16 GB). Switch to QLoRA or A100 80GB.",
+      "logs": [
+        {
+          "timestamp": "2026-12-12T14:44:41.630Z",
+          "severity": "INFO",
+          "step": "INIT",
+          "message": "Submitted CustomContainerTrainingJob to Vertex AI (europe-west4)."
+        },
+        {
+          "timestamp": "2026-12-12T14:44:41.630Z",
+          "severity": "WARNING",
+          "step": "PREFLIGHT",
+          "message": "gemma-2-27b-it full SFT exceeds recommended 16 GB VRAM budget for NVIDIA_TESLA_T4."
+        },
+        {
+          "timestamp": "2026-12-12T15:44:41.630Z",
+          "severity": "ERROR",
+          "step": "EPOCH 1/2",
+          "message": "torch.cuda.OutOfMemoryError: Tried to allocate 1.48 GiB on GPU 0 (15.74 GiB total capacity)."
+        },
+        {
+          "timestamp": "2026-12-12T15:44:41.630Z",
+          "severity": "ERROR",
+          "step": "TERMINATED",
+          "message": "Worker replica 0 exited with non-zero status code 137."
+        }
+      ]
+    }
+  ],
+  "customScripts": [],
+  "teachingSessions": [
+    {
+      "id": "ts-gcp-arch-distill",
+      "title": "Cloud Architecture & BigQuery SQL Distillation",
+      "domainObjective": "Teach a compact Gemma 2 2B student model to optimize BigQuery queries, enforce least-privilege GCP IAM policies, and troubleshoot Vertex AI GPU memory budgets with structured chain-of-thought reasoning.",
+      "teacherModel": "gemini-4-hydrogen",
+      "studentModel": "gemini-3.5-flash-lite",
+      "targetVertexBaseModel": "gemma-2-2b-it",
+      "strategy": "dpo-preference-mining",
+      "minAcceptanceScore": 82,
+      "createdAt": "2026-12-13T13:44:41.630Z",
+      "updatedAt": "2026-12-13T16:45:30.082Z",
+      "lessons": [
+        {
+          "id": "lsn-seed-1",
+          "lessonNumber": 1,
+          "difficulty": "Foundation",
+          "topicTag": "BigQuery Partition Pruning",
+          "challengePrompt": "An analytics team runs a daily aggregation over a 6 TB clickstream table (`events`) filtered by `event_timestamp` and `tenant_id`. Queries currently scan all 6 TB and cost $37 per run. Propose concrete DDL and SQL optimizations to cut bytes scanned by >90%.",
+          "rubricCriteria": [
+            "Specify daily time-unit partitioning on event_timestamp",
+            "Recommend clustering by tenant_id (up to 4 columns ordered by filter selectivity)",
+            "Avoid SELECT * and enforce require_partition_filter = true"
+          ],
+          "studentInitialResponse": "Create an index on event_timestamp and tenant_id so BigQuery can look up rows faster, and enable query caching for repeated daily runs.",
+          "initialScore": 46,
+          "initialRubric": {
+            "accuracy": 38,
+            "reasoningDepth": 42,
+            "constraintAdherence": 48,
+            "clarity": 56
+          },
+          "teacherDiagnosis": "Incorrectly suggested traditional B-tree indexes (not used for BigQuery scan pruning) and omitted column projection and partition filter enforcement.",
+          "teacherCoachingFeedback": "BigQuery uses columnar storage blocks rather than row-level B-tree indexes. Re-evaluate how `PARTITION BY DATE(event_timestamp)` eliminates whole day blocks, how `CLUSTER BY tenant_id` sorts within partitions, and how to prevent accidental full-table scans in production.",
+          "studentRevisedResponse": "Recreate or migrate the table with `PARTITION BY DATE(event_timestamp)` and `CLUSTER BY tenant_id` with `OPTIONS (require_partition_filter = TRUE)`. Replace `SELECT *` with explicit column projection so Capacitor only reads referenced columns, and wrap the filter as `event_timestamp >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 1 DAY)` (avoiding non-sargable functions on the partition column). Together, partition pruning + tenant clustering reduce a 6 TB scan to ~180 GB (>96% reduction).",
+          "teacherReasoningTrace": "1. Identify that BigQuery billing is driven by bytes scanned across columnar storage blocks, not row indexes.\n2. Partition on DATE(event_timestamp) to prune historical days and cluster by tenant_id for within-partition block skipping.\n3. Enforce require_partition_filter = TRUE and explicit column projection to guarantee sustained >90% scan reduction.",
+          "revisedScore": 93,
+          "revisedRubric": {
+            "accuracy": 95,
+            "reasoningDepth": 92,
+            "constraintAdherence": 94,
+            "clarity": 91
+          },
+          "masteryGain": 47,
+          "acceptedForTraining": true,
+          "createdAt": "2026-12-13T13:44:41.630Z"
+        },
+        {
+          "id": "lsn-seed-2",
+          "lessonNumber": 2,
+          "difficulty": "Intermediate",
+          "topicTag": "Vertex AI IAM Least Privilege",
+          "challengePrompt": "A custom Vertex AI training job needs to read JSONL files from `gs://corp-ml-raw` and write LoRA checkpoints to `gs://corp-ml-artifacts`. Design the exact service account IAM bindings without granting project-wide storage access.",
+          "rubricCriteria": [
+            "Use a dedicated custom service account for the Vertex AI CustomJob",
+            "Grant roles/storage.objectViewer strictly on gs://corp-ml-raw",
+            "Grant roles/storage.objectAdmin or objectCreator+objectViewer strictly on gs://corp-ml-artifacts"
+          ],
+          "studentInitialResponse": "Use the default Compute Engine service account and assign roles/storage.admin at the project level so training jobs can read datasets and save models without permission errors.",
+          "initialScore": 39,
+          "initialRubric": {
+            "accuracy": 32,
+            "reasoningDepth": 35,
+            "constraintAdherence": 28,
+            "clarity": 61
+          },
+          "teacherDiagnosis": "Violated the explicit constraint by granting project-wide `roles/storage.admin` to the over-privileged default Compute Engine service account.",
+          "teacherCoachingFeedback": "Never bind project-wide `storage.admin` or rely on the default Compute Engine SA. Create a dedicated training SA and apply bucket-level IAM bindings that separate read-only dataset access from write access on the artifacts bucket.",
+          "studentRevisedResponse": "1. Provision a dedicated service account `vertex-trainer@<project>.iam.gserviceaccount.com` and pass it via `serviceAccount` in the Vertex AI CustomJob spec.\n2. Bind `roles/storage.objectViewer` exclusively at the bucket resource level on `gs://corp-ml-raw`.\n3. Bind `roles/storage.objectUser` (or `objectCreator` + `objectViewer`) exclusively on `gs://corp-ml-artifacts` so checkpoints can be written and resumed without deleting buckets or accessing unrelated project storage.",
+          "teacherReasoningTrace": "1. Isolate workload identity with a dedicated training service account instead of the default Compute Engine SA.\n2. Split permissions by data direction: read-only objectViewer on input bucket, scoped objectUser on output artifacts bucket.\n3. Bind policies at the bucket resource boundary so no other project buckets are exposed.",
+          "revisedScore": 95,
+          "revisedRubric": {
+            "accuracy": 96,
+            "reasoningDepth": 94,
+            "constraintAdherence": 97,
+            "clarity": 93
+          },
+          "masteryGain": 56,
+          "acceptedForTraining": true,
+          "createdAt": "2026-12-13T14:44:41.630Z"
+        },
+        {
+          "id": "lsn-seed-3",
+          "lessonNumber": 3,
+          "difficulty": "Adversarial",
+          "topicTag": "GPU OOM Mitigation Plan",
+          "challengePrompt": "A team attempts to DPO-align `gemma-2-9b-it` with `batch_size=16`, `max_seq_length=4096` on a single `NVIDIA_L4` (24 GB VRAM) and hits `CUDA out of memory` at step 1. Explain why DPO triggers OOM faster than SFT and provide exact memory-safe hyperparameters.",
+          "rubricCriteria": [
+            "Explain that DPO evaluates both policy and reference model log-probs (and chosen+rejected pairs simultaneously)",
+            "Enable QLoRA 4-bit NF4 or PEFT reference-free adapter toggling (ref_model=None)",
+            "Reduce per_device_train_batch_size to 1–2 with gradient_accumulation_steps=8–16 and gradient checkpointing"
+          ],
+          "studentInitialResponse": "Lower the learning rate to 1e-5 and set epochs to 1 so the GPU uses less memory during DPO training.",
+          "initialScore": 34,
+          "initialRubric": {
+            "accuracy": 22,
+            "reasoningDepth": 28,
+            "constraintAdherence": 30,
+            "clarity": 56
+          },
+          "teacherDiagnosis": "Learning rate and epoch count do not reduce peak GPU VRAM allocation; failed to address DPO reference model overhead and activation memory.",
+          "teacherCoachingFeedback": "Think about what tensors sit in VRAM during a single DPO forward/backward step: each step processes both chosen and rejected sequences through both the active policy and reference model. How do `ref_model=None` with PEFT adapters, 4-bit NF4 quantization, activation checkpointing, and micro-batching solve peak VRAM?",
+          "studentRevisedResponse": "DPO doubles activation memory per step by scoring both `chosen` and `rejected` sequences and normally loads a frozen reference copy of the 9B model (~18 GB in BF16 alone), overflowing a 24 GB L4 immediately.\n\nMemory-safe L4 configuration:\n- Load `gemma-2-9b-it` in 4-bit NF4 (`BitsAndBytesConfig`) with LoRA `r=16` (~6.5 GB weights).\n- Pass `ref_model=None` to TRL `DPOTrainer` so it disables adapters temporarily to compute reference logits with zero extra model copy.\n- Enable `gradient_checkpointing=True`, set `per_device_train_batch_size=2` with `gradient_accumulation_steps=8` (preserving effective batch 16), and cap `max_length=2048` with `paged_adamw_8bit`.",
+          "teacherReasoningTrace": "1. Diagnose peak VRAM bottleneck: DPO doubles sequence pairs (chosen+rejected) and adds reference-model weights.\n2. Eliminate reference model copy via PEFT ref_model=None and compress base weights via 4-bit NF4.\n3. Trade micro-batch size for gradient accumulation steps plus activation checkpointing to fit cleanly inside 24 GB.",
+          "revisedScore": 96,
+          "revisedRubric": {
+            "accuracy": 97,
+            "reasoningDepth": 96,
+            "constraintAdherence": 96,
+            "clarity": 95
+          },
+          "masteryGain": 62,
+          "acceptedForTraining": true,
+          "createdAt": "2026-12-13T14:44:41.630Z"
+        }
+      ],
+      "stagedDatasetUri": "gs://vertex-ml-datasets-4029/distilled/1797180330082-cloud-architecture-bigquery-sql-distilla-dpo.jsonl",
+      "stagedFormat": "dpo"
+    }
+  ]
+}
