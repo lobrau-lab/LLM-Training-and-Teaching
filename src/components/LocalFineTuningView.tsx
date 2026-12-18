@@ -30,6 +30,8 @@ import {
   startLocalFinetuneJob,
 } from '../lib/api';
 import {
+  APPLE_M5_PRESETS,
+  assessCloudBreakEven,
   autoConfigureLocalTraining,
   compileCorpusToJsonl,
   CorpusDocument,
@@ -37,6 +39,7 @@ import {
   CorpusSourceType,
   DetectedLocalModel,
   DeviceHardwareProfile,
+  estimateAnalyticalMemory,
   extractTextFromPdfBytes,
   generateOnDeviceTrainerBundle,
   inspectModelFileHeader,
@@ -46,9 +49,11 @@ import {
   LocalFinetuneConfig,
   LocalFinetuneJob,
   LocalFinetuneMethod,
+  LocalFinetuneObjective,
   LocalModelFormat,
   parseObsidianMarkdown,
 } from '../lib/localFinetune';
+import { AppleM5MemoryPanel } from './AppleM5MemoryPanel';
 import { GoogleDriveConnector } from './GoogleDriveConnector';
 
 interface LocalFineTuningViewProps {
@@ -223,11 +228,14 @@ export function LocalFineTuningView({
   const [corpusIngestNotice, setCorpusIngestNotice] = useState<string | null>(null);
   const [previewDocId, setPreviewDocId] = useState<string | null>(null);
 
+  // Target hardware profile (defaults to Apple M5 32 GB Pro so M5 memory math works even from a cloud preview host)
+  const [hardwarePreset, setHardwarePreset] = useState<'m5-pro-32gb' | 'm5-air-32gb' | 'detected-host'>(
+    'm5-pro-32gb',
+  );
+
   // Auto-configured fine-tuning plan state
   const [config, setConfig] = useState<LocalFinetuneConfig | null>(null);
   const [autoRationale, setAutoRationale] = useState<string>('');
-  const [memoryEstimateGb, setMemoryEstimateGb] = useState<number>(6.4);
-  const [memoryStatus, setMemoryStatus] = useState<'optimal' | 'tight' | 'exceeds'>('optimal');
 
   // Output preview tabs & active runs
   const [bundleTab, setBundleTab] = useState<'script' | 'jsonl'>('script');
@@ -247,6 +255,9 @@ export function LocalFineTuningView({
     try {
       const result = await discoverLocalDevice(dirOverride);
       setHardware(result.hardware);
+      if (result.hardware.acceleratorHint === 'apple-silicon-metal' && result.hardware.totalMemoryGb >= 24) {
+        setHardwarePreset('detected-host');
+      }
       setLiveCount(result.liveDiscoveredCount);
       setModels((prev) => {
         const browserScanned = prev.filter((m) => m.source === 'browser-scan');
@@ -307,26 +318,38 @@ export function LocalFineTuningView({
     [corpusDocs],
   );
 
-  // Re-run auto-configuration whenever the selected model or detected hardware changes
+  const activeHardware = useMemo<DeviceHardwareProfile>(() => {
+    if (hardwarePreset === 'detected-host' && hardware) {
+      return hardware;
+    }
+    const basePreset =
+      hardwarePreset === 'm5-air-32gb'
+        ? APPLE_M5_PRESETS['m5-air-32gb']
+        : APPLE_M5_PRESETS['m5-pro-32gb'];
+    return {
+      ...basePreset,
+      runtimeProbes: hardware?.runtimeProbes ?? basePreset.runtimeProbes,
+    };
+  }, [hardwarePreset, hardware]);
+
+  // Re-run auto-configuration whenever the selected model or active target hardware changes
   const applyAutoConfigure = useCallback(
     (model: DetectedLocalModel | null, hw: DeviceHardwareProfile | null, docs: CorpusDocument[]) => {
       if (!model || !hw) return;
       const plan = autoConfigureLocalTraining(model, hw, docs);
       setConfig(plan.config);
-      setMemoryEstimateGb(plan.memoryEstimateGb);
-      setMemoryStatus(plan.memoryStatus);
       setAutoRationale(plan.rationale);
     },
     [],
   );
 
   useEffect(() => {
-    if (selectedModel && hardware) {
-      applyAutoConfigure(selectedModel, hardware, selectedDocs);
+    if (selectedModel && activeHardware) {
+      applyAutoConfigure(selectedModel, activeHardware, selectedDocs);
     }
-    // Only auto-reset config when model selection or hardware changes
+    // Only auto-reset config when model selection or hardware profile changes
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedModel?.id, hardware?.hostname]);
+  }, [selectedModel?.id, activeHardware.hostname, activeHardware.thermalProfile]);
 
   const compiledCorpus = useMemo(() => {
     return compileCorpusToJsonl(
@@ -337,13 +360,27 @@ export function LocalFineTuningView({
     );
   }, [corpusDocs, config?.corpusStrategy, config?.chunkSizeTokens, config?.chunkOverlapTokens]);
 
+  const liveMemory = useMemo(() => {
+    if (!selectedModel || !config) return null;
+    return estimateAnalyticalMemory(selectedModel, config, activeHardware);
+  }, [selectedModel, config, activeHardware]);
+
+  const cloudAssessment = useMemo(() => {
+    if (!liveMemory || !config) return null;
+    return assessCloudBreakEven(liveMemory, config, compiledCorpus.trainCount, activeHardware);
+  }, [liveMemory, config, compiledCorpus.trainCount, activeHardware]);
+
   const trainerBundle = useMemo(() => {
     if (!config) return null;
-    return generateOnDeviceTrainerBundle(config, {
-      trainCount: compiledCorpus.trainCount,
-      validCount: compiledCorpus.validCount,
-    });
-  }, [config, compiledCorpus.trainCount, compiledCorpus.validCount]);
+    return generateOnDeviceTrainerBundle(
+      config,
+      {
+        trainCount: compiledCorpus.trainCount,
+        validCount: compiledCorpus.validCount,
+      },
+      liveMemory ?? undefined,
+    );
+  }, [config, compiledCorpus.trainCount, compiledCorpus.validCount, liveMemory]);
 
   const filteredModels = useMemo(() => {
     if (formatFilter === 'ALL') return models;
@@ -562,7 +599,7 @@ export function LocalFineTuningView({
   }
 
   async function handleStartLocalFinetune() {
-    if (!config || !hardware) return;
+    if (!config || !liveMemory) return;
     if (selectedDocs.length === 0 || compiledCorpus.trainCount === 0) {
       setLaunchError('Select at least one Obsidian note, Google Doc, or research paper to compile a training corpus.');
       return;
@@ -577,8 +614,8 @@ export function LocalFineTuningView({
         compiledExamples: compiledCorpus.trainCount,
         validExamples: compiledCorpus.validCount,
         totalTokens: compiledCorpus.totalTokens,
-        estimatedMemoryGb: memoryEstimateGb,
-        availableMemoryGb: hardware.totalMemoryGb,
+        estimatedMemoryGb: liveMemory.totalPeakGb,
+        availableMemoryGb: activeHardware.totalMemoryGb,
       });
       setLocalJobs((prev) => [created, ...prev]);
     } catch (err) {
@@ -716,6 +753,62 @@ export function LocalFineTuningView({
         }}
       />
 
+      {/* Target Hardware Envelope Selector (Apple M5 32 GB Pro / Air / Detected Host) */}
+      <div className="bg-white border border-slate-200 rounded-xl px-4 py-3 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+        <div className="space-y-0.5 min-w-0">
+          <div className="flex items-center gap-2 text-xs font-semibold text-slate-900">
+            <Cpu className="h-4 w-4 text-blue-600 shrink-0" aria-hidden="true" />
+            <span>Target Local Hardware Profile</span>
+          </div>
+          <p className="text-xs text-slate-500 truncate">
+            {activeHardware.osVersionNote || activeHardware.acceleratorLabel}
+          </p>
+        </div>
+
+        <div
+          role="group"
+          aria-label="Target hardware profile"
+          className="flex flex-wrap items-center gap-1.5 shrink-0"
+        >
+          <button
+            type="button"
+            onClick={() => setHardwarePreset('m5-pro-32gb')}
+            aria-pressed={hardwarePreset === 'm5-pro-32gb'}
+            className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors ${
+              hardwarePreset === 'm5-pro-32gb'
+                ? 'bg-slate-900 text-white'
+                : 'text-slate-600 bg-slate-100 hover:bg-slate-200'
+            }`}
+          >
+            Apple M5 MacBook Pro · 32 GB
+          </button>
+          <button
+            type="button"
+            onClick={() => setHardwarePreset('m5-air-32gb')}
+            aria-pressed={hardwarePreset === 'm5-air-32gb'}
+            className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors ${
+              hardwarePreset === 'm5-air-32gb'
+                ? 'bg-slate-900 text-white'
+                : 'text-slate-600 bg-slate-100 hover:bg-slate-200'
+            }`}
+          >
+            Apple M5 MacBook Air · 32 GB (Fanless)
+          </button>
+          <button
+            type="button"
+            onClick={() => setHardwarePreset('detected-host')}
+            aria-pressed={hardwarePreset === 'detected-host'}
+            className={`px-3 py-1.5 text-xs font-medium rounded-lg transition-colors ${
+              hardwarePreset === 'detected-host'
+                ? 'bg-slate-900 text-white'
+                : 'text-slate-600 bg-slate-100 hover:bg-slate-200'
+            }`}
+          >
+            Detected Host ({hardware ? `${hardware.totalMemoryGb} GB` : '...'})
+          </button>
+        </div>
+      </div>
+
       {/* 4-Column Hardware & Corpus Summary Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-px bg-slate-200 border border-slate-200 rounded-xl overflow-hidden">
         <div className="bg-white p-4 space-y-1">
@@ -754,24 +847,26 @@ export function LocalFineTuningView({
         </div>
 
         <div className="bg-white p-4 space-y-1">
-          <div className="text-xs text-slate-500">On-Device Memory Fit</div>
+          <div className="text-xs text-slate-500">Analytical Peak Memory</div>
           <div
             className={`text-2xl font-semibold tabular-nums ${
-              memoryStatus === 'optimal'
+              !liveMemory || liveMemory.status === 'optimal'
                 ? 'text-emerald-600'
-                : memoryStatus === 'tight'
+                : liveMemory.status === 'tight'
                   ? 'text-amber-600'
                   : 'text-rose-600'
             }`}
           >
-            {memoryEstimateGb} GB
+            {liveMemory ? liveMemory.totalPeakGb.toFixed(1) : '—'} GB
             <span className="text-sm font-normal text-slate-400">
               {' '}
-              / {hardware?.totalMemoryGb ?? 16} GB
+              / {activeHardware.totalMemoryGb} GB
             </span>
           </div>
           <div className="text-xs text-slate-500 truncate">
-            {hardware?.acceleratorLabel || 'Inspecting local hardware...'}
+            {activeHardware.memoryBandwidthGbs
+              ? `${activeHardware.memoryBandwidthGbs} GB/s · ~${activeHardware.metalDefaultCapGb ?? 24} GB Metal cap`
+              : activeHardware.acceleratorLabel}
           </div>
         </div>
       </div>
@@ -1253,7 +1348,7 @@ export function LocalFineTuningView({
 
             <button
               type="button"
-              onClick={() => applyAutoConfigure(selectedModel, hardware, selectedDocs)}
+              onClick={() => applyAutoConfigure(selectedModel, activeHardware, selectedDocs)}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 rounded-lg transition-colors self-start sm:self-auto"
             >
               <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
@@ -1262,27 +1357,40 @@ export function LocalFineTuningView({
           </div>
 
           {/* Rationale Banner */}
-          <div
-            className={`px-4 py-3 rounded-xl border text-xs flex items-start gap-2.5 ${
-              memoryStatus === 'optimal'
-                ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
-                : memoryStatus === 'tight'
-                  ? 'bg-amber-50/80 border-amber-200 text-amber-900'
-                  : 'bg-rose-50/80 border-rose-200 text-rose-900'
-            }`}
-          >
-            <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
-            <div className="space-y-0.5">
-              <div className="font-medium">{autoRationale}</div>
-              <div className="opacity-80 tabular-nums">
-                Estimated peak footprint: {memoryEstimateGb} GB / {hardware?.totalMemoryGb ?? 16} GB
-                on-device memory ({memoryStatus === 'optimal' ? 'Healthy headroom' : memoryStatus === 'tight' ? 'Tight fit — gradient checkpointing enabled' : 'Exceeds available RAM — switch to 4-bit QLoRA or lower batch size'}).
+          {liveMemory && (
+            <div
+              className={`px-4 py-3 rounded-xl border text-xs flex items-start gap-2.5 ${
+                liveMemory.status === 'optimal'
+                  ? 'bg-emerald-50/70 border-emerald-200 text-emerald-900'
+                  : liveMemory.status === 'tight'
+                    ? 'bg-amber-50/80 border-amber-200 text-amber-900'
+                    : 'bg-rose-50/80 border-rose-200 text-rose-900'
+              }`}
+            >
+              {liveMemory.status === 'exceeds' ? (
+                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+              ) : (
+                <CheckCircle2 className="h-4 w-4 shrink-0 mt-0.5" aria-hidden="true" />
+              )}
+              <div className="space-y-0.5">
+                <div className="font-medium">{autoRationale}</div>
+                <div className="opacity-85 tabular-nums">
+                  Live analytical peak: {liveMemory.totalPeakGb.toFixed(2)} GB /{' '}
+                  {activeHardware.totalMemoryGb} GB RAM (default Metal cap{' '}
+                  {liveMemory.defaultMetalCapGb} GB ·{' '}
+                  {liveMemory.status === 'optimal'
+                    ? 'Fits cleanly under macOS GPU working-set limit'
+                    : liveMemory.status === 'tight'
+                      ? 'Tight fit — enable --grad-checkpoint or raise wired_limit_mb'
+                      : 'Exceeds physical memory — switch to 4-bit QLoRA/ORPO or offload to cloud GPU'}
+                  ).
+                </div>
               </div>
             </div>
-          </div>
+          )}
 
           {/* Selectable Training Options Grid */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div>
               <label
                 htmlFor="local-run-name"
@@ -1368,6 +1476,34 @@ export function LocalFineTuningView({
                 <option value="continued-pretraining">Continued Pretraining (Raw CPT Text)</option>
               </select>
             </div>
+          </div>
+
+          {/* Training Objective & Precision Row */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div>
+              <label
+                htmlFor="local-objective"
+                className="block text-xs font-medium text-slate-700 mb-1"
+              >
+                Training Objective
+              </label>
+              <select
+                id="local-objective"
+                value={config.objective ?? 'sft'}
+                onChange={(e) =>
+                  setConfig({
+                    ...config,
+                    objective: e.target.value as LocalFinetuneObjective,
+                  })
+                }
+                className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-500"
+              >
+                <option value="sft">SFT (Supervised Instruction Tuning)</option>
+                <option value="orpo">ORPO (Reference-Free Preference · Best for 32 GB)</option>
+                <option value="dpo">DPO (Preference + Reference Model RAM)</option>
+                <option value="grpo">GRPO (Rollout-Heavy RL · Cloud Advised)</option>
+              </select>
+            </div>
 
             <div>
               <label
@@ -1387,10 +1523,10 @@ export function LocalFineTuningView({
                 }
                 className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-blue-500"
               >
-                <option value="4-bit">4-bit Quantized (NF4 / MLX 4-bit)</option>
+                <option value="4-bit">4-bit Quantized (MLX 4-bit / QLoRA)</option>
                 <option value="8-bit">8-bit Quantized</option>
-                <option value="bf16">BF16</option>
-                <option value="fp16">FP16</option>
+                <option value="bf16">BF16 (Recommended non-quantized on M5)</option>
+                <option value="fp16">FP16 (Risk of gradient overflow — prefer BF16)</option>
                 <option value="native-evr">Native .evrbin Tensor Precision</option>
               </select>
             </div>
@@ -1412,8 +1548,8 @@ export function LocalFineTuningView({
             </div>
           </div>
 
-          {/* Numeric Hyperparameters Row */}
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+          {/* Numeric Hyperparameters Row (including M5 Grad Accum & LoRA Layers) */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3">
             <div>
               <label htmlFor="loc-epochs" className="block text-[11px] font-medium text-slate-600 mb-1">
                 Epochs
@@ -1460,6 +1596,44 @@ export function LocalFineTuningView({
               />
             </div>
             <div>
+              <label htmlFor="loc-grad-accum" className="block text-[11px] font-medium text-slate-600 mb-1">
+                Grad Accum
+              </label>
+              <input
+                id="loc-grad-accum"
+                type="number"
+                min={1}
+                max={64}
+                value={config.gradAccumulationSteps ?? 8}
+                onChange={(e) =>
+                  setConfig({
+                    ...config,
+                    gradAccumulationSteps: Math.max(1, Number(e.target.value) || 1),
+                  })
+                }
+                className="w-full px-2.5 py-1.5 text-xs tabular-nums bg-white border border-slate-200 rounded-lg"
+              />
+            </div>
+            <div>
+              <label htmlFor="loc-layers" className="block text-[11px] font-medium text-slate-600 mb-1">
+                LoRA Layers
+              </label>
+              <input
+                id="loc-layers"
+                type="number"
+                min={-1}
+                max={80}
+                value={config.numLayers ?? 16}
+                onChange={(e) =>
+                  setConfig({
+                    ...config,
+                    numLayers: Number(e.target.value) || 16,
+                  })
+                }
+                className="w-full px-2.5 py-1.5 text-xs tabular-nums bg-white border border-slate-200 rounded-lg"
+              />
+            </div>
+            <div>
               <label htmlFor="loc-rank" className="block text-[11px] font-medium text-slate-600 mb-1">
                 LoRA Rank (r)
               </label>
@@ -1498,7 +1672,7 @@ export function LocalFineTuningView({
             </div>
             <div>
               <label htmlFor="loc-seq" className="block text-[11px] font-medium text-slate-600 mb-1">
-                Max Seq Length
+                Max Seq Len
               </label>
               <input
                 id="loc-seq"
@@ -1516,6 +1690,46 @@ export function LocalFineTuningView({
                 className="w-full px-2.5 py-1.5 text-xs tabular-nums bg-white border border-slate-200 rounded-lg"
               />
             </div>
+          </div>
+
+          {/* M5 Memory & Thermal Execution Flags */}
+          <div className="flex flex-wrap items-center gap-x-6 gap-y-2 pt-1 text-xs text-slate-700">
+            <label className="inline-flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={config.gradCheckpoint !== false}
+                onChange={(e) => setConfig({ ...config, gradCheckpoint: e.target.checked })}
+                className="rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+              />
+              <span>
+                <span className="font-mono text-slate-900">--grad-checkpoint</span>{' '}
+                <span className="text-slate-500">(mandatory &gt;8 GB)</span>
+              </span>
+            </label>
+            <label className="inline-flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={config.maskPrompt !== false}
+                onChange={(e) => setConfig({ ...config, maskPrompt: e.target.checked })}
+                className="rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+              />
+              <span>
+                <span className="font-mono text-slate-900">--mask-prompt</span>{' '}
+                <span className="text-slate-500">(loss on assistant tokens only)</span>
+              </span>
+            </label>
+            <label className="inline-flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={Boolean(config.enableAirSegmentation)}
+                onChange={(e) => setConfig({ ...config, enableAirSegmentation: e.target.checked })}
+                className="rounded border-slate-300 text-blue-600 focus:ring-blue-600"
+              />
+              <span>
+                <span className="font-mono text-slate-900">--resume-adapter-file</span>{' '}
+                <span className="text-slate-500">(MacBook Air segmented runs)</span>
+              </span>
+            </label>
           </div>
 
           {/* Dedicated Homegrown .evrbin Parameters */}
@@ -1571,6 +1785,15 @@ export function LocalFineTuningView({
                 </select>
               </div>
             </div>
+          )}
+
+          {/* Analytical Mixed-Precision Memory Breakdown & Local vs Cloud GPU Break-Even Advisor */}
+          {liveMemory && cloudAssessment && (
+            <AppleM5MemoryPanel
+              hardware={activeHardware}
+              memory={liveMemory}
+              cloud={cloudAssessment}
+            />
           )}
 
           {/* Auto-Generated Trainer Bundle & Compiled JSONL Preview */}

@@ -1,11 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  APPLE_M5_PRESETS,
+  assessCloudBreakEven,
   autoConfigureLocalTraining,
   compileCorpusToJsonl,
   CorpusDocument,
   DeviceHardwareProfile,
+  estimateAnalyticalMemory,
   extractGoogleDocText,
+  generateOnDeviceTrainerBundle,
   inspectModelFileHeader,
   parseObsidianMarkdown,
 } from './localFinetune';
@@ -204,4 +208,67 @@ test('compileCorpusToJsonl exports only selected documents as valid JSONL lines'
   const parsed = JSON.parse(compiled.trainJsonl);
   assert.equal(parsed.messages.length, 3);
   assert.ok(parsed.messages[2].content.includes('LoRA fine-tuning'));
+});
+
+test('estimateAnalyticalMemory accurately models 13 GB checkpoints on 32 GB M5 MacBook', () => {
+  const m5Pro = APPLE_M5_PRESETS['m5-pro-32gb'];
+  const model65bBf16 = {
+    id: 'm-65b',
+    name: 'qwen-6.5b-bf16',
+    format: 'safetensors' as const,
+    runtimeLabel: 'SafeTensors',
+    filePath: '~/models/qwen-6.5b-bf16/model.safetensors',
+    sizeBytes: 13_000_000_000,
+    sizeLabel: '13.0 GB',
+    parameterEstimate: '6.5B',
+    paramBillions: 6.5,
+    quantization: 'BF16',
+    contextLength: 8192,
+    source: 'detected-profile' as const,
+  };
+
+  const basePlan = autoConfigureLocalTraining(model65bBf16, m5Pro, []);
+  // BF16 LoRA with grad-checkpoint fits cleanly under 24 GB Metal default cap (~16-17 GB)
+  assert.equal(basePlan.config.gradCheckpoint, true);
+  assert.equal(basePlan.memoryBreakdown.status, 'optimal');
+  assert.ok(basePlan.memoryBreakdown.totalPeakGb > 15 && basePlan.memoryBreakdown.totalPeakGb < 19);
+
+  // Full-weight AdamW on 6.5B BF16 demands >100 GB -> exceeds & triggers cloud offload
+  const fullMem = estimateAnalyticalMemory(
+    model65bBf16,
+    { ...basePlan.config, method: 'full', gradCheckpoint: true },
+    m5Pro,
+  );
+  assert.equal(fullMem.status, 'exceeds');
+  assert.ok(fullMem.totalPeakGb > 100);
+  const cloudFull = assessCloudBreakEven(fullMem, { ...basePlan.config, method: 'full' }, 500, m5Pro);
+  assert.equal(cloudFull.verdict, 'offload-cloud');
+  assert.ok(cloudFull.recommendedTier.includes('H200'));
+
+  // 22.5B 4-bit MLX checkpoint (~13 GB on disk): without grad-checkpoint exceeds 24 GB, with grad-checkpoint fits cleanly
+  const model22b4bit = {
+    ...model65bBf16,
+    id: 'm-22b',
+    name: 'mistral-22.5b-4bit-mlx',
+    format: 'omlx' as const,
+    paramBillions: 22.5,
+    quantization: '4-bit MLX',
+  };
+  const plan22b = autoConfigureLocalTraining(model22b4bit, m5Pro, []);
+  assert.equal(plan22b.memoryBreakdown.status, 'optimal');
+  assert.ok(plan22b.memoryBreakdown.totalPeakGb < 20);
+
+  const noCkpt22b = estimateAnalyticalMemory(
+    model22b4bit,
+    { ...plan22b.config, gradCheckpoint: false },
+    m5Pro,
+  );
+  assert.equal(noCkpt22b.status, 'exceeds');
+  assert.ok(noCkpt22b.totalPeakGb > 28);
+
+  // Generated MLX command enforces M5 playbook flags (--grad-checkpoint, --mask-prompt, --grad-accumulation-steps)
+  const bundle = generateOnDeviceTrainerBundle(plan22b.config, { trainCount: 250, validCount: 25 }, plan22b.memoryBreakdown);
+  assert.ok(bundle.command.includes('--grad-checkpoint'));
+  assert.ok(bundle.command.includes('--mask-prompt'));
+  assert.ok(bundle.command.includes('--grad-accumulation-steps 8'));
 });
